@@ -9,8 +9,9 @@ deploy/atlasai.env
 /.codex/
 /.aws/
 
-# Les données Olist et les documents de travail restent en local.
+# Les données Olist et les autres documents de travail restent en local.
 /data/*
+!/data/AtlasAI_customer_service_policy.pdf
 !/data/raw/
 /data/raw/*
 !/data/raw/README.md
