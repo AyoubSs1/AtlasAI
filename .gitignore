@@ -1,0 +1,16 @@
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+.pytest_cache/
+deploy/atlasai.env
+/.agents/
+/.codex/
+/.aws/
+
+# Les données Olist et les documents de travail restent en local.
+/data/*
+!/data/raw/
+/data/raw/*
+!/data/raw/README.md

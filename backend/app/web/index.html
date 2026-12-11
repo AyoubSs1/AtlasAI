@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Interrogez les clients, commandes, paiements et documents indexés avec AtlasAI.">
+    <meta name="theme-color" content="#10242b">
+    <title>AtlasAI · Assistant</title>
+    <link rel="icon" href="/assets/atlas.png" type="image/png">
+    <link rel="stylesheet" href="/assets/atlas.css">
+    <script src="/assets/atlas.js" defer></script>
+  </head>
+  <body>
+    <div class="workspace">
+      <aside class="sidebar" id="sidebar" aria-label="Conversations">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+          <div>
+            <div class="brand-name">Atlas<span>AI</span></div>
+            <div class="brand-caption">Espace d’analyse</div>
+          </div>
+        </div>
+
+        <button class="new-chat" id="new-chat" type="button">
+          <span class="icon icon-plus" aria-hidden="true"></span> Nouvelle conversation
+        </button>
+
+        <nav class="history" aria-labelledby="history-title">
+          <h2 id="history-title">Conversations</h2>
+          <p class="history-empty" id="history-empty">Aucune conversation</p>
+          <ul class="history-list" id="history-list"></ul>
+        </nav>
+
+        <div class="sidebar-bottom">
+          <span class="server-state" id="server-state" data-state="checking" role="status">
+            <span class="status-dot" aria-hidden="true"></span><span id="server-label">Vérification de l’API…</span>
+          </span>
+          <a class="api-link" href="/docs" target="_blank" rel="noopener">Documentation API</a>
+        </div>
+      </aside>
+      <button class="scrim" id="scrim" type="button" aria-label="Fermer les conversations" hidden></button>
+
+      <main class="main">
+        <header class="toolbar">
+          <div class="toolbar-start">
+            <button class="menu-button" id="menu-button" type="button" aria-label="Afficher les conversations" aria-controls="sidebar" aria-expanded="false">
+              <span class="icon icon-menu" aria-hidden="true"></span>
+            </button>
+            <h1 id="page-title">Assistant AtlasAI</h1>
+          </div>
+          <button class="key-button" id="key-button" type="button" data-key="missing" aria-haspopup="dialog">
+            <span class="icon icon-lock" aria-hidden="true"></span><span id="key-label">Clé API</span>
+          </button>
+        </header>
+
+        <div class="scroll-window" id="scroll-window">
+          <div class="content">
+            <section class="welcome" id="welcome" aria-labelledby="welcome-title">
+              <div class="welcome-banner">
+                <div class="welcome-copy">
+                  <span class="welcome-mark brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+                  <h2 id="welcome-title">Qu’aimeriez-vous analyser&nbsp;?</h2>
+                  <p>Posez une question sur vos clients, vos ventes, vos paiements ou vos documents.</p>
+                </div>
+                <div class="welcome-graphic" aria-hidden="true"><i></i><i></i><i></i></div>
+              </div>
+
+              <section class="examples" aria-labelledby="examples-title">
+                <h3 id="examples-title">Commencer avec un exemple</h3>
+                <div class="example-grid">
+                  <button class="example" data-domain="customer" type="button">
+                    <span class="domain-icon" aria-hidden="true"><span class="icon icon-person"></span></span>
+                    <span class="example-copy"><strong>Clients</strong><span>Retrouver une fiche client</span></span>
+                  </button>
+                  <button class="example" data-domain="sales" type="button">
+                    <span class="domain-icon" aria-hidden="true"><span class="icon icon-orders"></span></span>
+                    <span class="example-copy"><strong>Commandes</strong><span>Compter les commandes d’un mois</span></span>
+                  </button>
+                  <button class="example" data-domain="finance" type="button">
+                    <span class="domain-icon" aria-hidden="true"><span class="icon icon-chart"></span></span>
+                    <span class="example-copy"><strong>Paiements</strong><span>Comparer les montants par période</span></span>
+                  </button>
+                  <button class="example" data-domain="document" type="button">
+                    <span class="domain-icon" aria-hidden="true"><span class="icon icon-document"></span></span>
+                    <span class="example-copy"><strong>Documents</strong><span>Rechercher une réponse avec ses sources</span></span>
+                  </button>
+                </div>
+              </section>
+            </section>
+
+            <section class="transcript" id="transcript" role="log" aria-label="Échanges avec AtlasAI" hidden></section>
+          </div>
+        </div>
+
+        <footer class="composer-footer">
+          <form class="composer" id="composer">
+            <label class="visually-hidden" for="question">Votre question</label>
+            <textarea id="question" maxlength="2000" rows="2" placeholder="Posez votre question à AtlasAI…" required></textarea>
+            <div class="composer-actions">
+              <span class="keyboard-hint"><kbd>Entrée</kbd> pour envoyer</span>
+              <span class="character-count" id="character-count" hidden></span>
+              <button id="send" class="primary send" type="submit" disabled>Envoyer</button>
+            </div>
+          </form>
+          <p class="composer-note" id="composer-note" role="status"></p>
+        </footer>
+        <noscript><p class="script-notice">Activez JavaScript pour interroger AtlasAI.</p></noscript>
+      </main>
+    </div>
+
+    <dialog class="key-dialog" id="key-dialog" aria-labelledby="key-title">
+      <form id="key-form">
+        <div class="dialog-heading">
+          <span class="dialog-mark icon icon-lock" aria-hidden="true"></span>
+          <button class="dialog-close" id="key-close" type="button" aria-label="Fermer">×</button>
+        </div>
+        <h2 id="key-title">Connexion à AtlasAI</h2>
+        <p>Renseignez la clé <code>ATLASAI_API_KEY</code> de cette instance.</p>
+        <label for="key-input">Clé API</label>
+        <input id="key-input" type="password" placeholder="Votre clé AtlasAI" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+        <p class="key-error" id="key-error" role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button class="secondary" id="key-clear" type="button" hidden>Oublier la clé</button>
+          <button class="primary" id="key-submit" type="submit">Enregistrer la clé</button>
+        </div>
+      </form>
+    </dialog>
+  </body>
+</html>

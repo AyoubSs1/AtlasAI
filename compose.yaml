@@ -1,0 +1,58 @@
+services:
+  db:
+    image: postgres:16-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: atlasai
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${ATLASAI_DB_ADMIN_PASSWORD:?Set ATLASAI_DB_ADMIN_PASSWORD}
+      ATLASAI_DB_PASSWORD: ${ATLASAI_DB_PASSWORD:?Set ATLASAI_DB_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./deploy/init-postgres.sh:/docker-entrypoint-initdb.d/10-atlasai.sh:ro
+      - ./backend/app/database/schema.sql:/atlasai/schema.sql:ro
+      - ./data/raw:/atlasai/olist:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "atlasai"]
+      interval: 5s
+      timeout: 3s
+      start_period: 45s
+      retries: 12
+
+  api:
+    build: ./backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${ATLASAI_PORT:-8000}:8000"
+    environment:
+      DATABASE_URL: postgresql+psycopg://atlasai_app@db/atlasai
+      PGPASSWORD: ${ATLASAI_DB_PASSWORD:?Set ATLASAI_DB_PASSWORD}
+      PGCONNECT_TIMEOUT: "5"
+      ATLASAI_API_KEY: ${ATLASAI_API_KEY:?Set ATLASAI_API_KEY}
+      GROQ_API_KEY: ${GROQ_API_KEY:?Set GROQ_API_KEY}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
+      OLLAMA_EMBEDDING_MODEL: ${OLLAMA_EMBEDDING_MODEL:-embeddinggemma}
+    command:
+      - sh
+      - -c
+      - python -m app.document_cli init && exec python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-access-log
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/ready', timeout=3).close()"]
+      interval: 10s
+      timeout: 4s
+      start_period: 20s
+      retries: 5
+
+  ollama:
+    image: ollama/ollama:0.21.0
+    profiles: ["documents"]
+    restart: unless-stopped
+    volumes:
+      - ollama_data:/root/.ollama
+
+volumes:
+  postgres_data:
+  ollama_data:
