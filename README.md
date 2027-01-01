@@ -1,233 +1,353 @@
-# Suivi du développement AtlasAI
+# AtlasAI
 
-AtlasAI permet d’interroger les données d’une entreprise en langage naturel. Le Supervisor Agent offre un point d’entrée commun pour consulter une fiche client par `customer_id`, analyser les commandes et les paiements Olist ou interroger les documents indexés.
+A French-language assistant for e-commerce operations. AtlasAI routes questions to four specialist agents that look up customers, analyze orders and payments, or quote an indexed policy.
 
-## Architecture actuelle
+![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB)
+![FastAPI](https://img.shields.io/badge/API-FastAPI-009688)
+![LangGraph](https://img.shields.io/badge/Orchestration-LangGraph-174C4F)
+![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16-4169E1)
 
-- `data/raw/` contient les neuf CSV Olist. `backend/app/database/schema.sql` définit les neuf tables PostgreSQL.
-- `backend/app/config/settings.py` charge la configuration depuis les variables d’environnement et le fichier `.env` du projet. `backend/app/database/` configure le moteur SQLAlchemy, les sessions et les modèles `Customer`, `Order` et `OrderPayment`.
-- `backend/app/repositories/`, `services/` et `tools/` assurent l’accès aux données, les calculs métier et l’exposition des fonctions aux agents.
-- `backend/app/agents/customer_agent.py` relie Groq et `get_customer` avec LangGraph. Groq identifie la recherche à effectuer. Le graphe vérifie que le `customer_id` figure dans un message utilisateur, appelle le tool et compose la réponse en français à partir de son résultat.
-- `backend/app/agents/sales_agent.py` valide les périodes, utilise Groq pour choisir entre le total, la répartition par statut et la comparaison, puis compose la réponse à partir des résultats PostgreSQL.
-- `backend/app/agents/finance_agent.py` réutilise la validation des périodes du Sales Agent et expose `get_payment_summary` et `compare_payment_totals`. Les calculs monétaires utilisent `NUMERIC` dans PostgreSQL et `Decimal` côté Python. Les tools renvoient les montants sous forme de chaînes décimales pour préserver leur précision.
-- `backend/app/agents/document_agent.py` orchestre la recherche documentaire et la réponse avec sources. Le service découpe les documents en passages avec recouvrement, calcule les embeddings via Ollama et les stocke dans `document_sources` et `document_chunks`. PostgreSQL classe les passages par similarité cosinus sans extension supplémentaire.
-- `backend/app/agents/supervisor_agent.py` classe l’intention avec Groq et distribue les questions aux agents spécialisés via LangGraph. Il assemble leurs réponses dans l’ordre de la demande et conserve les sources documentaires.
-- `backend/app/main.py` expose le Supervisor Agent via FastAPI. Il authentifie les requêtes de chat, valide les entrées et publie la réponse, le statut, les agents sollicités et les citations documentaires.
-- `backend/app/web/` contient l’interface navigateur servie par FastAPI. Elle interroge l’API de la même instance et affiche les réponses, les agents sollicités et les sources.
+[Try the demo](#3-demo) · [Architecture](#4-system-architecture) · [Run locally](#9-installation-and-setup) · [Tests](#12-testing)
 
-## Fonctionnalités disponibles
+## 1. Project Overview
 
-### Customer Agent
+An operations analyst wants to know how many orders customers placed in March and how much they paid. One order can have several payments, so counting rows in a joined report can overstate demand.
 
-L’agent affiche l’identifiant client, l’identifiant unique, la ville, l’État et le préfixe du code postal. Il demande un identifiant lorsqu’il ne peut pas lancer la recherche, signale un client introuvable et présente un message de réessai en cas d’échec de Groq ou de PostgreSQL. Les résultats client restent hors des messages transmis à Groq.
+AtlasAI splits that question into two independent tasks. The Sales agent counts orders. The Finance agent sums payment records for the same purchase dates. The supervisor presents both results together and identifies the agents involved.
 
-Depuis `backend/`, avec `DATABASE_URL` et `GROQ_API_KEY` configurés, on peut invoquer le graphe directement.
+Customer support staff can use the same interface to look up a customer by ID or check the wording of a returns policy. The document workflow links quotations to a page or line range so the reader can verify the answer.
 
-```bash
-read -r -p 'Identifiant client Olist : ' atlas_customer_id
-../.venv/bin/python - "$atlas_customer_id" <<'PY'
-import sys
+## 2. Key Features
 
-from langchain_core.messages import HumanMessage
+| Capability | What the user can do |
+| --- | --- |
+| Customer lookup | Retrieve a unique ID, city, state and postal prefix using an exact `customer_id`. Refer back to an ID from an earlier question. |
+| Order analysis | Count orders, group them by status or compare two purchase periods. |
+| Payment analysis | Review totals, payment methods, the average per order and changes across two periods. |
+| Document search | Ask about indexed PDF, Markdown or text files and inspect the supporting quotations. |
+| Combined questions | Request independent metrics in one turn and see which agents replied, including partial results if one fails. |
 
-from app.agents.customer_agent import build_customer_agent
+## 3. Demo
 
-customer_id = sys.argv[1]
-agent = build_customer_agent()
-result = agent.invoke({
-    "messages": [HumanMessage(content=f"Où se trouve le client {customer_id} ?")]
-})
-print(result["messages"][-1].content)
-PY
+> En mars 2018, combien de commandes et quel est le montant total des paiements ?
+
+The [hands-on demo](docs/demo.md) includes synthetic CSVs, six French prompts and an independent SQL check. Try the question above, compare March with April, then ask about voluntary exchanges in the [fictional DemoCommerce policy](data/AtlasAI_customer_service_policy.pdf).
+
+The browser shows specialist labels with each answer. Expand **Voir la source** to inspect a document quotation. The guide lists expected outcomes for the sample data.
+
+## 4. System Architecture
+
+```mermaid
+flowchart TD
+    U["Analyst or support agent"] --> UI["French web interface"]
+    UI -->|POST /api/v1/chat| API["FastAPI · Bearer auth and validation"]
+    API --> S["LangGraph supervisor"]
+    S -->|Independent tasks| B["Customer · Sales · Finance"]
+    S --> D["Document agent"]
+    S -.->|Route plan| G["Groq · GPT-OSS 120B"]
+    B -.->|Tool selection| G
+    D -.->|Excerpt selection| G
+    B --> T["Validated tools and business services"]
+    D --> R["Document search and indexing services"]
+    C["Document CLI"] -->|Ingest| R
+    R -->|Embeddings| O["Ollama · EmbeddingGemma"]
+    T --> Q["SQLAlchemy repositories"]
+    R --> Q
+    Q --> P[("PostgreSQL · business and document tables")]
 ```
 
-### Sales Agent
+- **Web and API.** [FastAPI](backend/app/main.py) serves the [browser client](backend/app/web/), validates chat requests and returns typed responses. A request ID connects each response to its JSON access log.
+- **Orchestration.** A [supervisor graph](backend/app/agents/supervisor_agent.py) asks Groq for a structured plan. Each specialist has a separate graph and a small set of permitted actions.
+- **Business data.** [Tools](backend/app/tools/) call [services](backend/app/services/) and [repositories](backend/app/repositories/). PostgreSQL does the aggregation. Python validates periods, computes differences and formats the French answers. The model never writes SQL.
+- **Document retrieval.** The [CLI](backend/app/document_cli.py) extracts text, splits it into passages of up to 1,000 characters with a 150-character overlap and requests embeddings from Ollama. PostgreSQL stores normalized vectors as arrays. Reindexing the same resolved path replaces its passages in one transaction.
 
-Le Sales Agent donne le total des commandes et peut le détailler selon `orders.order_status`. Le total inclut les commandes sans statut, affichées sous « Statut non renseigné » dans la répartition. Les statuts renseignés conservent les codes Olist et sont triés par volume décroissant. Le comptage utilise `orders.order_purchase_timestamp`, avec les deux dates incluses. Une période vide donne zéro. Précisez chaque période avec un mois en français et son année, ou avec deux dates au format `AAAA-MM-JJ`.
+At query time, [exact cosine search](backend/app/repositories/document_repository.py) ranks passages with the active embedding profile and matching dimensions. Up to five passages scoring at least 0.30 go to Groq for excerpt selection. The [Document agent](backend/app/agents/document_agent.py) checks the passage IDs and quote boundaries against whitespace-normalized text. It returns up to three distinct source/quote pairs or reports insufficient evidence.
 
-Pour comparer deux périodes, demandez par exemple « Compare les volumes de commandes de mars 2018 et avril 2018. » La première période mentionnée sert de référence. Le Sales Agent donne chaque total, l’écart entre le second et le premier et la variation en pourcentage. Lorsque la référence vaut zéro, la variation en pourcentage est indéfinie. Si les périodes se chevauchent, une commande peut compter dans les deux totaux.
+## 5. Multi-Agent Architecture
 
-Depuis `backend/`, avec `DATABASE_URL` et `GROQ_API_KEY` configurés et la table `orders` alimentée, on peut demander le total d’un mois et sa répartition.
+| Agent | Responsibility | Tools | Inputs | Outputs |
+| --- | --- | --- | --- | --- |
+| [Supervisor](backend/app/agents/supervisor_agent.py) | Plan, dispatch and assemble | Structured `RoutePlan`, LangGraph `Send` | Current question and user history | Answer, routes, status, sources |
+| [Customer](backend/app/agents/customer_agent.py) | Validate user-supplied IDs | `get_customer` | Question and prior user messages | Customer fields, missing record or guidance |
+| [Sales](backend/app/agents/sales_agent.py) | Measure order volume | `count_orders`, `count_orders_by_status`, `compare_order_counts` | One or two periods | Counts, status groups or change |
+| [Finance](backend/app/agents/finance_agent.py) | Analyze recorded payments | `get_payment_summary`, `compare_payment_totals` | One or two periods | Amounts, method breakdown or change |
+| [Document](backend/app/agents/document_agent.py) | Find evidence and validate quotes | `search_documents`, structured `ExcerptSelection` | Document question | Quotations with locations or no evidence |
 
-```bash
-../.venv/bin/python - <<'PY'
-from langchain_core.messages import HumanMessage
+**Routing and state.** The supervisor can assign one task per specialist. For multiple tasks it locates non-overlapping excerpts in the current question and can propagate one explicit period to Sales and Finance. Ambiguous or dependent tasks prompt clarification. Unsupported requests can end at the router.
 
-from app.agents.sales_agent import build_sales_agent
+**Context.** The client keeps conversations and the AtlasAI key in tab memory. Reloading clears them. It sends up to six earlier user questions from successful turns. The router sees that history and forwards it only to Customer. The other specialists receive the current task. There is no persistent conversation store.
 
-result = build_sales_agent().invoke({
-    "messages": [HumanMessage(content="Quel est le total et la répartition des commandes par statut en mars 2018 ?")]
-})
-print(result["messages"][-1].content)
-PY
+**Execution and termination.** Independent branches can run in parallel. Customer checks IDs against user text. Sales and Finance accept exactly one allowed tool call with arguments matching the dates parsed in Python. Each graph ends after presenting the result or returning guidance. Specialists do not call each other.
+
+**Failure handling.** The supervisor accumulates replies, sorts them by request position and keeps citations. It returns `partial` for mixed success and `error` if every branch fails. A specialist asking for missing input can still yield `completed`. The final assembly uses Python formatting without another model call.
+
+## 6. Execution Workflow
+
+For the combined March question in the [demo](#3-demo), the successful path is as follows.
+
+```mermaid
+sequenceDiagram
+    participant UI as Browser
+    participant API as FastAPI
+    participant S as Supervisor
+    participant G as Groq
+    participant A as Sales
+    participant F as Finance
+    participant DB as PostgreSQL
+    UI->>API: Question and user history
+    API->>API: Validate body and Bearer key
+    API->>S: Invoke with user messages
+    S->>G: Request a structured route plan
+    G-->>S: Sales and Finance, shared period
+    S->>S: Validate excerpts and March dates
+    par Order volume
+        S->>A: Order question for March
+        A->>G: Select a tool with validated dates
+        G-->>A: count_orders
+        A->>DB: Count orders via the Sales tool
+        DB-->>A: Order count
+        A-->>S: Formatted count
+    and Recorded payments
+        S->>F: Payment question for March
+        F->>G: Request a payment summary
+        G-->>F: get_payment_summary
+        F->>DB: Aggregate payments by purchase date
+        DB-->>F: Totals and method groups
+        F-->>S: Formatted summary
+    end
+    S->>S: Sort replies by original position
+    S-->>API: Final message, routes, status, sources
+    API-->>UI: JSON and X-Request-ID
 ```
 
-### Finance Agent
+Both tools use the inclusive purchase dates from `orders.order_purchase_timestamp`. The Finance query joins payment rows to orders. It sums known amounts and divides by the distinct orders with a known amount for the average. Missing amounts are reported separately. Amounts retain the dataset's monetary unit.
 
-Le Finance Agent somme `order_payments.payment_value` pour les commandes achetées pendant une période inclusive, tous statuts confondus. Une commande peut avoir plusieurs lignes de paiement. Le total additionne chaque montant renseigné une fois, et la moyenne divise ce total par le nombre de commandes distinctes qui ont au moins un montant renseigné. La ventilation conserve les codes Olist et indique le montant et le nombre de lignes par mode. Les lignes sans montant sont signalées et exclues des calculs monétaires.
+## 7. Technology Stack
 
-La date de référence est `orders.order_purchase_timestamp`. Les montants sont exprimés dans l’unité du jeu de données, dont le CSV des paiements ne comporte aucun champ de devise. Le périmètre couvre les paiements enregistrés liés aux commandes du jeu Olist. [Jeu de données publié par Olist](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce)
+| Category | Technology | Purpose |
+| --- | --- | --- |
+| Application | Python 3.12, FastAPI, Pydantic, Uvicorn | Request validation, typed contracts and HTTP serving |
+| Frontend | HTML, CSS, JavaScript | Responsive chat, conversation history and expandable citations |
+| Agents | LangGraph, LangChain, LangChain Groq | State graphs, typed routing, tool binding and execution |
+| Language model | Groq-hosted `openai/gpt-oss-120b` | Intent routing, tool calls and excerpt selection at temperature zero |
+| Retrieval | Ollama, EmbeddingGemma, HTTPX, Poppler | Embeddings through `/api/embed` and PDF text extraction |
+| Storage | PostgreSQL 16, SQLAlchemy, psycopg | Relational queries, decimal amounts and vector storage |
+| Delivery and testing | Docker Compose, pytest, FastAPI TestClient | Local services, unit tests and PostgreSQL integration tests |
 
-La comparaison conserve l’ordre des périodes et affiche les deux montants, l’écart du second par rapport au premier et sa variation en pourcentage lorsque le premier montant est non nul. Les périodes suivent les mêmes formats que le Sales Agent.
+## 8. Project Structure
 
-Depuis `backend/`, avec `DATABASE_URL` et `GROQ_API_KEY` configurés et les tables `orders` et `order_payments` alimentées, on peut comparer deux mois.
-
-```bash
-../.venv/bin/python - <<'PY'
-from langchain_core.messages import HumanMessage
-
-from app.agents.finance_agent import build_finance_agent
-
-question = "Compare les montants des paiements de mars 2018 et avril 2018."
-result = build_finance_agent().invoke({"messages": [HumanMessage(content=question)]})
-print(result["messages"][-1].content)
-PY
+```text
+AtlasAI/
+├── backend/
+│   ├── app/
+│   │   ├── main.py             FastAPI routes and access logging
+│   │   ├── contracts.py        Shared names, statuses and limits
+│   │   ├── periods.py          French month and ISO date parsing
+│   │   ├── agents/             Supervisor and four specialist graphs
+│   │   ├── tools/              Callable operations
+│   │   ├── services/           Business calculations and document processing
+│   │   ├── repositories/       SQL queries and document transactions
+│   │   ├── database/           Engine, sessions, models and schema.sql
+│   │   ├── config/             Environment loading
+│   │   ├── document_cli.py     Index management and direct questions
+│   │   └── web/                Browser interface and static assets
+│   ├── tests/                  Unit and integration suites
+│   ├── requirements.txt        Pinned Python dependencies
+│   └── Dockerfile              Non-root API image
+├── data/                       Demo policy and local raw CSVs
+├── deploy/                     Compose settings and PostgreSQL import
+├── docs/demo.md                Synthetic data and acceptance checks
+├── .env.example                Native Python configuration
+└── compose.yaml                Database, API and optional Ollama
 ```
 
-### Document Agent
+## 9. Installation and Setup
 
-Le Document Agent indexe les fichiers TXT et Markdown en UTF‑8 et les PDF disposant d’une couche de texte. Il conserve le numéro de page pour les PDF et les numéros de lignes pour les fichiers texte. Chaque réponse s’appuie sur des citations vérifiées dans les passages retrouvés. L’agent signale quand les documents indexés ne permettent pas de répondre.
-
-L’extraction PDF utilise `pdftotext` fourni par Poppler. Les embeddings sont calculés avec Ollama et le modèle multilingue EmbeddingGemma par défaut. Démarrez Ollama si nécessaire, puis téléchargez le modèle avec `ollama pull embeddinggemma`. [API d’embeddings Ollama](https://docs.ollama.com/api/embed), [modèle EmbeddingGemma](https://ollama.com/library/embeddinggemma)
-
-Depuis `backend/`, avec `DATABASE_URL` configurée et `GROQ_API_KEY` pour les questions, utilisez la CLI en remplaçant le chemin par celui de votre document.
+Use a fresh checkout with Bash, Git and curl. Choose **one** of the two setups below. Both serve the UI and API from the same process. No Node.js build is required. Chat needs network access and a Groq key with access to `openai/gpt-oss-120b`.
 
 ```bash
-../.venv/bin/python -m app.document_cli init
-../.venv/bin/python -m app.document_cli ingest /chemin/vers/politique-retours.pdf
-../.venv/bin/python -m app.document_cli ask 'Quel est le délai de retour ?'
+git clone https://github.com/AyoubSs1/AtlasAI.git
+cd AtlasAI
 ```
 
-`init` crée les deux tables documentaires si nécessaire. Réindexer le même chemin remplace ses passages en une transaction. `OLLAMA_BASE_URL` permet de configurer le serveur d’embeddings, par défaut `http://127.0.0.1:11434`. Si vous changez `OLLAMA_EMBEDDING_MODEL`, réindexez votre corpus pour que les vecteurs correspondent au modèle de recherche. Avec la configuration par défaut, Groq reçoit la question et jusqu’à cinq extraits sélectionnés. La réponse fournit aussi la liste structurée `sources` pour un appel Python à `build_document_agent().invoke(...)`.
+If you are reviewing the documentation branch before merge, run `git switch docs/atlasai-documentation-demo` in the new clone.
 
-La recherche vectorielle exacte parcourt les passages du modèle actif. Les PDF numérisés doivent disposer d’une couche de texte produite par OCR en amont.
+**Prepare the inputs first.** Follow [Prepare synthetic data](docs/demo.md#prepare-synthetic-data) to create three local CSVs in `data/raw/`. Alternatively, follow the [Olist instructions](data/raw/README.md) to use the original dataset in a separate database. The CSVs are excluded from Git. The example totals apply only to the synthetic data.
 
-### Supervisor Agent
+### Option A · Docker Compose
 
-Le Supervisor traite une question simple ou plusieurs questions indépendantes, à raison d’une exécution par agent et par demande. Une période explicite peut être partagée entre deux questions sur les commandes et les paiements. Une question ambiguë ou qui dépend du résultat d’une autre question déclenche une demande de précision. Les demandes hors périmètre reçoivent une réponse directe.
+Use Docker Engine with Compose v2 and Python 3 for generating local secrets. The [Compose file](compose.yaml) runs PostgreSQL 16, the Python 3.12 API and an optional Ollama service. Start with the database and API on a memory-constrained machine.
 
-Le graphe renvoie `messages` pour la réponse finale, `routes` pour les agents sollicités, `sources` pour les citations documentaires et `status` pour le résultat du routage. `partial` indique qu’un agent a échoué tandis qu’un autre a répondu. `completed` indique que les agents sollicités ont répondu, y compris lorsqu’un agent demande de compléter sa question. Les autres statuts sont `clarification`, `unsupported` et `error`.
-
-Depuis `backend/`, avec `DATABASE_URL` et `GROQ_API_KEY` configurés, on peut demander deux indicateurs en une seule requête. PostgreSQL doit contenir les commandes et les paiements Olist pour cet exemple.
+From the repository root, copy the [environment template](deploy/atlasai.env.example) once. Set the four required values in a local editor using the [configuration table](#10-environment-variables). Generate a different value for each local secret with `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`. Obtain the Groq key from your Groq account. Keep all keys off screen when recording.
 
 ```bash
-../.venv/bin/python - <<'PY'
-from langchain_core.messages import HumanMessage
-
-from app.agents.supervisor_agent import build_supervisor_agent
-
-question = "En mars 2018, combien de commandes et quel est le montant total des paiements ?"
-result = build_supervisor_agent().invoke({"messages": [HumanMessage(content=question)]})
-print(result["messages"][-1].content)
-PY
+(umask 077 && cp -n deploy/atlasai.env.example deploy/atlasai.env)
+chmod 600 deploy/atlasai.env
 ```
 
-Pour un suivi, ajoutez le nouveau message utilisateur à l’historique `messages`. Le routeur lit la demande en cours et jusqu’à six messages utilisateur précédents. Les réponses des agents et les résultats de leurs outils restent hors de l’entrée du routeur.
-
-## Interface web
-
-Lancez FastAPI comme indiqué ci-dessous, puis ouvrez [l’assistant AtlasAI](http://127.0.0.1:8000/). Renseignez la clé `ATLASAI_API_KEY` de l’instance dans **Clé API** ou à l’envoi de votre première question. La clé et la liste des conversations restent en mémoire dans l’onglet et sont effacées au rechargement.
-
-Choisissez un exemple pour préparer une question sur les clients, les commandes, les paiements ou les documents. Vous pouvez modifier le texte avant de l’envoyer, poursuivre une conversation, ou consulter les citations en ouvrant **Voir la source**. Le statut de l’API figure au bas du menu.
-
-## API FastAPI
-
-Depuis `backend/`, installez les dépendances, configurez une clé `ATLASAI_API_KEY` dans l’environnement ou le `.env` existant, puis lancez le serveur local. La clé est partagée entre les clients autorisés d’une instance. Générez sa valeur avec `../.venv/bin/python -c 'from secrets import token_urlsafe; print(token_urlsafe(32))'`.
+After saving the settings, start a dedicated Compose project.
 
 ```bash
-../.venv/bin/python -m pip install -r requirements.txt
+docker compose -p atlasai-demo --env-file deploy/atlasai.env up -d --build
+docker compose -p atlasai-demo --env-file deploy/atlasai.env ps
+```
+
+On an empty volume, [the initializer](deploy/init-postgres.sh) creates the nine-table [Olist schema](backend/app/database/schema.sql) and imports customers, orders and payments. The application role can read business tables and owns the document schema. The API waits for PostgreSQL, initializes the document tables and starts Uvicorn.
+
+Changing a CSV does not reload an existing volume. Use a separate project name and free port for a new dataset. For startup failures, inspect `docker compose -p atlasai-demo --env-file deploy/atlasai.env logs --tail=40 db api` locally.
+
+**Optional document search.** Once the API is ready, start Ollama, pull the default embedding model and mount only the bundled PDF for ingestion.
+
+```bash
+docker compose -p atlasai-demo --env-file deploy/atlasai.env --profile documents up -d
+docker compose -p atlasai-demo --env-file deploy/atlasai.env --profile documents exec ollama ollama pull embeddinggemma
+docker compose -p atlasai-demo --env-file deploy/atlasai.env --profile documents run --rm \
+  -v "$PWD/data/AtlasAI_customer_service_policy.pdf:/tmp/AtlasAI_customer_service_policy.pdf:ro" \
+  api python -m app.document_cli ingest /tmp/AtlasAI_customer_service_policy.pdf
+```
+
+### Option B · Python virtual environment
+
+Use Python 3.12 with `venv`, PostgreSQL 16 with `psql` and `createdb`, and a running local cluster. The commands assume a local PostgreSQL role matching your OS username, socket access and permission to create a dedicated database. On Ubuntu with these package versions available, the relevant packages are `python3.12-venv`, `postgresql-16`, `postgresql-client-16` and `poppler-utils` for PDF extraction.
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r backend/requirements.txt
+(umask 077 && cp -n .env.example .env)
+chmod 600 .env
+```
+
+Set `ATLASAI_API_KEY` and `GROQ_API_KEY` in the root `.env`. The default URL in [.env.example](.env.example) targets the local socket. Initialize an **empty** demo database once from the repository root.
+
+```bash
+createdb atlasai_demo && psql -X -v ON_ERROR_STOP=1 -1 -d atlasai_demo \
+  -f backend/app/database/schema.sql -f - <<'SQL'
+\copy customers FROM 'data/raw/olist_customers_dataset.csv' WITH (FORMAT csv, HEADER true)
+\copy orders FROM 'data/raw/olist_orders_dataset.csv' WITH (FORMAT csv, HEADER true)
+\copy order_payments FROM 'data/raw/olist_order_payments_dataset.csv' WITH (FORMAT csv, HEADER true)
+SQL
+```
+
+For document search, start a local Ollama server (the Compose image uses 0.21.0), then run the following from the project root with the virtual environment active.
+
+```bash
+ollama pull embeddinggemma
+(
+  cd backend || exit 1
+  python -m app.document_cli init &&
+  python -m app.document_cli ingest ../data/AtlasAI_customer_service_policy.pdf
+)
+```
+
+Start or restart the application from the repository root.
+
+```bash
+cd backend
 ../.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-access-log
 ```
 
-`GET /health` confirme que le serveur HTTP répond. `GET /ready` vérifie localement la configuration des clés, la connexion PostgreSQL et la visibilité des tables `customers`, `orders` et `order_payments`. L’API interactive sur `/docs` accepte la clé via **Authorize**. [Authentification HTTP dans FastAPI](https://fastapi.tiangolo.com/reference/security/)
+### Verify the application
 
-`POST /api/v1/chat` utilise `DATABASE_URL` et `GROQ_API_KEY`. Les questions documentaires utilisent également l’index PostgreSQL et Ollama. Pour la commande ci-dessous, chargez la même clé dans la variable shell `ATLASAI_API_KEY`.
-
-```bash
-curl --fail-with-body http://127.0.0.1:8000/api/v1/chat \
-  -H "Authorization: Bearer $ATLASAI_API_KEY" \
-  -H 'Content-Type: application/json' \
-  -d '{"question":"En mars 2018, combien de commandes et quel est le montant total des paiements ?"}'
-```
-
-Le corps attend `question` et accepte facultativement `history`, une liste de six messages utilisateur au maximum, du plus ancien au plus récent. Chaque message contient de 1 à 2 000 caractères après suppression des espaces aux extrémités. Le JSON de réponse contient `answer`, `status`, `routes` et `sources`. Chaque source conserve `source_id`, `source_name`, `locator` et `quote`.
-
-| HTTP | Résultat |
-| --- | --- |
-| `200` | Réponse complète ou partielle, demande de précision ou demande hors périmètre. La valeur `status` distingue ces cas. |
-| `401` | Clé Bearer absente ou invalide. |
-| `422` | Corps JSON ou champs invalides. |
-| `503` | Service indisponible, avec `status: "error"`. |
-| `500` | Erreur interne inattendue, avec `status: "error"`. |
-
-Chaque réponse porte un identifiant `X-Request-ID`. Le journal JSON contient cet identifiant, la route, la méthode, la durée, le code HTTP et le statut du Supervisor lorsque celui-ci a été sollicité. Les champs d’accès excluent les corps de requêtes et de réponses, les paramètres d’URL et les clés.
-
-## Déploiement local avec Docker Compose
-
-Depuis la racine du dépôt, placez les [fichiers Olist requis](data/raw/README.md) dans `data/raw/`. Copiez ensuite le modèle d’environnement et renseignez `ATLASAI_API_KEY`, `GROQ_API_KEY` et les deux mots de passe PostgreSQL dans `deploy/atlasai.env`. Ce fichier est ignoré par Git. Le déploiement publie l’API sur `127.0.0.1` et conserve PostgreSQL dans un volume. [Documentation Docker Compose](https://docs.docker.com/reference/compose-file/services/)
+After startup, run the checks from a second terminal. Adjust the port if you changed `ATLASAI_PORT`.
 
 ```bash
-cp deploy/atlasai.env.example deploy/atlasai.env
-chmod 600 deploy/atlasai.env
-# Renseigner les quatre secrets, puis démarrer les services.
-docker compose --env-file deploy/atlasai.env up -d --build
+curl --fail-with-body http://127.0.0.1:8000/health
 curl --fail-with-body http://127.0.0.1:8000/ready
-docker compose --env-file deploy/atlasai.env logs --tail=30 api
 ```
 
-Au premier démarrage du volume PostgreSQL, le script `deploy/init-postgres.sh` crée le schéma Olist et importe les clients, commandes et paiements requis par les agents. Le compte `atlasai_app` lit les tables Olist et écrit dans son propre schéma documentaire. Le serveur tourne sous un utilisateur non privilégié dans son conteneur. [Initialisation de l’image PostgreSQL](https://hub.docker.com/_/postgres/)
+`/health` checks HTTP liveness. `/ready` checks local configuration, PostgreSQL connectivity and visibility of the three business tables. It does not test Groq credentials, row counts, Ollama or the document index.
 
-Pour activer les questions documentaires, démarrez le profil `documents`, téléchargez le modèle et indexez un fichier. Adaptez le chemin de montage au répertoire de vos documents.
+Open [AtlasAI](http://127.0.0.1:8000/), select **Clé API** and enter the **AtlasAI** key. Ask a sales question and a document question to exercise the two model paths. [Interactive API docs](http://127.0.0.1:8000/docs) are available on the same server.
+
+## 10. Environment Variables
+
+Use `deploy/atlasai.env` for Compose or the repository-root `.env` for native Python. Keep both files private.
+
+| Variable | Description | Required |
+| --- | --- | --- |
+| `ATLASAI_API_KEY` | Shared Bearer key for chat. Use at least 32 random characters from letters, digits, underscores and hyphens. | Both |
+| `GROQ_API_KEY` | Server-side Groq credential for routing and model calls. Never enter it in the UI. | Both for chat |
+| `DATABASE_URL` | SQLAlchemy connection URL using the `postgresql+psycopg` driver. Compose supplies it. | Native |
+| `ATLASAI_DB_ADMIN_PASSWORD` | Initial PostgreSQL administrator password. | Compose |
+| `ATLASAI_DB_PASSWORD` | Password for `atlasai_app`. Compose passes it to the API as `PGPASSWORD`. | Compose |
+| `ATLASAI_PORT` | Compose host port, default `8000` on loopback. | Optional |
+| `OLLAMA_BASE_URL` | Defaults to `http://ollama:11434` in Compose or `http://127.0.0.1:11434` locally. | Optional |
+| `OLLAMA_EMBEDDING_MODEL` | Defaults to `embeddinggemma`. Reindex documents after changing models. | Optional |
+
+**Data flow to models.** Groq receives user text for routing and tool selection, including any identifiers typed into the question. Business tool results are formatted locally. For document requests, Groq can receive retrieved text. Ollama processes document passages and search queries. Use only material suitable for these services.
+
+## 11. Usage Examples
+
+The prompts below use the [synthetic demo data](docs/demo.md). The expected results provide a reference for checking a live run.
+
+| Business need | Question | Expected behavior |
+| --- | --- | --- |
+| Locate a customer | Affiche la fiche du client dont le customer_id est demo-001. | Customer returns the Vila Azul record. |
+| Check fulfillment | Quel est le total et la répartition des commandes par statut en mars 2018 ? | Sales counts one delivered and one shipped order. |
+| Reconcile volume and payments | En mars 2018, combien de commandes et quel est le montant total des paiements ? | Sales and Finance report two orders and 150.00 in payments. |
+| Compare months | Compare les montants des paiements de mars 2018 et avril 2018. | Finance compares 150.00 with 180.00, a 20% increase. |
+| Verify policy wording | Selon la politique de DemoCommerce, quel est le délai commercial pour une demande d’échange volontaire ? | Document should cite the 30-day exchange window in the indexed PDF. |
+
+For date-based requests, use a French month and year or two inclusive `YYYY-MM-DD` dates per period. Comparisons subtract the first period from the second. Overlapping dates count in both periods. A zero baseline leaves percentage change undefined.
+
+### HTTP contract
+
+Send `POST /api/v1/chat` with a Bearer key and JSON. Each text field accepts 1–2,000 characters after trimming. Optional `history` contains up to six previous user questions, oldest first.
+
+```json
+{
+  "question": "Combien de commandes en mars 2018 ?",
+  "history": []
+}
+```
+
+The response includes `answer`, `status`, `routes` and `sources`. A citation contains `source_id`, `source_name`, `locator` and `quote`.
+
+| HTTP | Meaning |
+| --- | --- |
+| 200 | Inspect `completed`, `partial`, `clarification` or `unsupported`. |
+| 401 | Missing or invalid Bearer credential. |
+| 422 | Invalid JSON or request fields. |
+| 503 | Invalid service configuration, unavailable dependency or supervisor error. |
+| 500 | Unexpected internal failure. |
+
+## 12. Testing
+
+Run the [unit suite](backend/tests/unit/) with the native virtual environment. Database modules require a valid SQLAlchemy URL at import time. For integration tests, use a dedicated local test database with permission to create schemas. The following commands assume the native demo database has already been initialized and can be copied while idle. Stop the local server first.
 
 ```bash
-docker compose --env-file deploy/atlasai.env --profile documents up -d
-docker compose --env-file deploy/atlasai.env --profile documents exec ollama ollama pull embeddinggemma
-docker compose --env-file deploy/atlasai.env --profile documents run --rm \
-  -v "$PWD/documents:/documents:ro" api python -m app.document_cli ingest /documents/manuel.pdf
+(cd backend && ../.venv/bin/python -m pytest -q tests/unit)
+createdb -T atlasai_demo atlasai_test && (
+  cd backend || exit 1
+  DATABASE_URL=postgresql+psycopg:///atlasai_test ../.venv/bin/python -m pytest -q tests/integration
+)
 ```
 
-## Dépendances observées dans l’environnement local
+For subsequent full runs with that test database, use the following from the root.
 
-| Composant | Version |
+```bash
+(cd backend && DATABASE_URL=postgresql+psycopg:///atlasai_test ../.venv/bin/python -m pytest -q)
+```
+
+- Unit tests cover routing constraints, tool arguments, date boundaries, decimal arithmetic, citation checks, authentication and API errors.
+- [Integration tests](backend/tests/integration/) exercise PostgreSQL reads, temporary order and payment tables, document transactions and a supervisor request through FastAPI. Customer tests need a populated `customers` table.
+- The agent tests inject model doubles. Use the [six live checks](docs/demo.md#questions-and-acceptance-criteria) to evaluate real provider calls, results and latency separately.
+
+The [previous development log](https://github.com/AyoubSs1/AtlasAI/blob/db8718775faa010179e5fa0008cd65552306c919/README.md) reports 117 unit and 12 integration tests passing at the web interface milestone. Those historical results have not been independently rerun for this documentation update.
+
+## 13. Limitations and Future Improvements
+
+| Current boundary | Potential improvement |
 | --- | --- |
-| Python | 3.12.3 |
-| PostgreSQL | 16.15 |
-| SQLAlchemy | 2.0.52 |
-| psycopg | 3.3.5 |
-| LangChain | 1.4.0 |
-| LangChain Core | 1.6.2 |
-| LangGraph | 1.2.11 |
-| LangChain Groq | 1.1.3 |
-| FastAPI | 0.167.0 |
-| Uvicorn | 0.56.0 |
-| pytest | 9.1.1 |
-| Ollama | 0.21.0 |
-| Poppler | 24.02.0 |
+| The instance shares one API key. Conversations live in browser memory. | Add per-user access controls and opt-in conversation storage. |
+| The router accepts independent tasks with one invocation per specialist. | Evaluate dependent workflows with explicit intermediate contracts. |
+| Payment reports cover recorded amounts by purchase date. Profit, refunds and settlement tracking are outside the scope. | Add separately defined metrics when the corresponding data is available. |
+| Exact vector search scans matching passages. PDFs need a text layer. | Benchmark retrieval quality and latency before introducing an index or OCR. |
+| Quote matching verifies text presence. Relevance still depends on retrieval and selection. | Evaluate evidence quality and abstention on a labeled question set. |
 
-Les agents utilisent le modèle Groq `openai/gpt-oss-120b`. Les versions des dépendances Python directes sont fixées dans `backend/requirements.txt`.
+## 14. Author and Contributors
 
-## Tests
+[Ayoub Soussi](https://github.com/AyoubSs1) is the author listed in the [project history](https://github.com/AyoubSs1/AtlasAI/commits/main/).
 
-Depuis `backend/`, `../.venv/bin/python -m pytest -q tests/unit` exécute les tests unitaires. La commande `../.venv/bin/python -m pytest -q` ajoute les tests d’intégration et requiert une base PostgreSQL avec le schéma AtlasAI et la table `customers` alimentée. Les tests d’agent injectent un modèle simulé. Les tests d’intégration du Sales Agent utilisent une table temporaire pour vérifier les bornes incluses, la concordance entre le total et les groupes de statut, l’exclusion des commandes sans date d’achat et le comptage indépendant des périodes qui se chevauchent.
-
-Les tests d’intégration du Finance Agent vérifient la jointure entre commandes et paiements, les paiements multiples par commande, les montants décimaux, les valeurs manquantes, les périodes vides et les comparaisons entre périodes qui se chevauchent.
-
-Le 7 décembre 2026, les 14 tests unitaires et les 2 tests d’intégration sont passés sur une instance PostgreSQL temporaire chargée avec les 99 441 clients Olist. Une requête distincte à Groq avec un identifiant fictif a confirmé le déclenchement de `get_customer`, avec un service client simulé.
-
-Le 8 décembre 2026, les 28 tests unitaires et les 3 tests d’intégration sont passés sur PostgreSQL temporaire avec les CSV clients et commandes Olist. Une exécution complète avec Groq et PostgreSQL a retourné 7 211 commandes pour mars 2018, le même total que le comptage direct du CSV.
-
-Le 10 décembre 2026, les 36 tests unitaires et les 4 tests d’intégration sont passés sur PostgreSQL temporaire. Cinq formulations testées avec Groq ont sélectionné le tool attendu. Les 7 211 commandes de mars 2018 et leurs six groupes de statut correspondent au comptage direct du CSV Olist.
-
-Avec la comparaison de périodes, les 47 tests unitaires et les 5 tests d’intégration sont passés sur PostgreSQL temporaire. Six requêtes de bout en bout ont vérifié le routage Groq, dont trois comparaisons contrôlées contre le CSV. De mars à avril 2018, le total passe de 7 211 à 6 939 commandes, soit un écart de −272 et une variation de −3,77 %.
-
-Avec le Finance Agent, les 61 tests unitaires et les 8 tests d’intégration sont passés sur PostgreSQL temporaire chargé avec 103 886 lignes de paiement Olist. Quatre requêtes de bout en bout ont vérifié le routage Groq. Le recoupement avec les CSV donne 1 159 652,12 pour mars 2018, puis 1 160 785,48 pour avril 2018, soit +1 133,36 (+0,10 %).
-
-Le 11 décembre 2026, les 74 tests unitaires et les 10 tests d’intégration sont passés sur PostgreSQL temporaire. Un essai avec Poppler, EmbeddingGemma et Groq a retrouvé la durée de retour à la page 2 d’un PDF de test et a signalé l’absence de source pour une question hors corpus.
-
-Avec le Supervisor Agent, les 89 tests unitaires et les 11 tests d’intégration sont passés. Huit scénarios ont confirmé le routage avec Groq et PostgreSQL temporaire, dont une demande combinée avec une période commune et une autre avec deux périodes distinctes. Le scénario documentaire a utilisé un document synthétique et des embeddings simulés pour vérifier la transmission des citations.
-
-Avec l’API FastAPI, les 108 tests unitaires et les 12 tests d’intégration sont passés. Un serveur Uvicorn local a confirmé les routes de santé et de documentation, le rejet d’une requête invalide et deux demandes de bout en bout avec Groq et PostgreSQL temporaire. Les réponses ont retrouvé 7 211 commandes et 1 159 652,12 de paiements pour mars 2018, puis 6 939 commandes et 1 160 785,48 de paiements pour avril 2018.
-
-Après la finalisation, les 116 tests unitaires et les 12 tests d’intégration sont passés. Le script de déploiement a chargé les données sur PostgreSQL temporaire. Uvicorn a démarré avec le rôle applicatif restreint et a retourné 7 211 commandes via un appel authentifié. La validation a couvert le refus des appels sans clé et la corrélation des journaux avec `X-Request-ID`. La configuration Compose a été validée. La construction et le démarrage des conteneurs restent à vérifier sur un hôte disposant d’un accès au moteur Docker.
-
-Avec l’interface web, les 117 tests unitaires et les 12 tests d’intégration sont passés. Le parcours Chrome a vérifié le formulaire de clé, le traitement d’un refus, l’historique et les citations sur des réponses de démonstration. Le rendu a été contrôlé sur ordinateur et mobile.
+The business schema follows the [Brazilian E-Commerce Public Dataset by Olist](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce). The bundled DemoCommerce policy is fictional and separate from Olist. No project license file is present in this revision.
