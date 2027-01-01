@@ -15,33 +15,33 @@ Docker
 
 Agentic AI • Multi-Agent Systems • LLM Tool Calling • RAG • Business Intelligence
 
-Overview (#project-overview) ·
-Architecture (#system-architecture) ·
-Agents (#agents-and-responsibilities) ·
-Installation (#installation-and-setup) ·
-Usage (#usage-examples) ·
-Testing (#testing)
+[Overview](#project-overview) ·
+[Architecture](#system-architecture) ·
+[Agents](#agents-and-responsibilities) ·
+[Installation](#installation-and-setup) ·
+[Usage](#usage-examples) ·
+[Testing](#testing)
 </div>
 
 ———
 
 ## Table of Contents
 
-- Project Overview (#project-overview)
-- Business Problem (#business-problem)
-- Key Features (#key-features)
-- System Architecture (#system-architecture)
+- [Project Overview](#project-overview)
+- [Business Problem](#business-problem)
+- [Key Features](#key-features)
+- [System Architecture](#system-architecture)
 - Multi-Agent Architecture (#multi-agent-architecture)
-- Agents and Responsibilities (#agents-and-responsibilities)
-- Execution Workflow (#execution-workflow)
-- Technology Stack (#technology-stack)
-- Project Structure (#project-structure)
-- Installation and Setup (#installation-and-setup)
-- Environment Variables (#environment-variables)
-- Usage Examples (#usage-examples)
-- Testing (#testing)
-- Limitations and Future Improvements (#limitations-and-future-improvements)
-- Author and Contributors (#author-and-contributors)
+- [Agents and Responsibilities](#agents-and-responsibilities)
+- [Execution Workflow](#execution-workflow)
+- [Technology Stack](#technology-stack)
+- [Project Structure](#project-structure)
+- [Installation and Setup](#installation-and-setup)
+- [Environment Variables](#environment-variables)
+- [Usage Examples](#usage-examples)
+- [Testing](#testing)
+- [Limitations and Future Improvements](#limitations-and-future-improvements)
+- [Author and Contributors](#author-and-contributors)
 
 ———
 
@@ -179,7 +179,7 @@ AtlasAI addresses these challenges by providing a unified conversational interfa
 
 AtlasAI follows a modular architecture that separates the user interface, API layer, AI orchestration, business logic, data access, and document retrieval.
 
-This Mermaid diagram uses features the terminal renderer doesn't support.
+```mermaid
 flowchart TD
 
     User["User"]
@@ -187,21 +187,21 @@ flowchart TD
     API["FastAPI Backend"]
     Auth["Authentication and Validation"]
 
-    Supervisor["Supervisor Agent<br/>LangGraph"]
+    Supervisor["Supervisor Agent – LangGraph"]
 
     Customer["Customer Agent"]
     Sales["Sales Agent"]
     Finance["Finance Agent"]
     Document["Document Agent"]
 
-    Groq["Groq LLM<br/>GPT-OSS 120B"]
+    Groq["Groq LLM – GPT-OSS 120B"]
 
     Tools["Business Tools"]
     Services["Business Services"]
     Repositories["SQLAlchemy Repositories"]
 
     RAG["Document Retrieval Service"]
-    Ollama["Ollama<br/>EmbeddingGemma"]
+    Ollama["Ollama – EmbeddingGemma"]
     CLI["Document Ingestion CLI"]
 
     DB[("PostgreSQL")]
@@ -243,6 +243,7 @@ flowchart TD
     style DB fill:#1e40af,color:#ffffff
     style Groq fill:#7c3aed,color:#ffffff
     style Ollama fill:#7c3aed,color:#ffffff
+```
 
 ### Architectural Layers
 
@@ -269,7 +270,7 @@ The Supervisor Agent acts as the central coordinator. It interprets incoming req
 
 Each specialist operates through its own LangGraph workflow with domain-specific responsibilities.
 
-This Mermaid diagram uses features the terminal renderer doesn't support.
+```mermaid
 flowchart TB
 
     Input["Natural Language Request"]
@@ -314,6 +315,7 @@ flowchart TB
     style Planning fill:#1e40af,color:#ffffff
     style Aggregation fill:#1e40af,color:#ffffff
     style Output fill:#047857,color:#ffffff
+```
 
 ### LangGraph Orchestration
 
@@ -451,7 +453,7 @@ Implementation: document_agent.py
 
 The following sequence illustrates how AtlasAI processes a request involving both sales and financial information.
 
-This Mermaid diagram exceeds the terminal renderer's size limits.
+```mermaid
 sequenceDiagram
 
     actor User
@@ -493,13 +495,14 @@ sequenceDiagram
     S-->>API: Answer, routes, status and sources
     API-->>UI: JSON response
     UI-->>User: Display consolidated answer
+```
 
 ### Retrieval-Augmented Generation Pipeline
 
 AtlasAI implements a document retrieval pipeline that combines local embeddings, PostgreSQL storage, semantic search, and LLM-assisted excerpt selection.
 
-This Mermaid diagram uses features the terminal renderer doesn't support.
-flowchart LR
+```mermaid
+flowchart TB
 
     subgraph Ingestion["Document Ingestion"]
         Documents["PDF / Markdown / TXT"]
@@ -537,6 +540,7 @@ flowchart LR
     style Embeddings fill:#7c3aed,color:#ffffff
     style QueryEmbedding fill:#7c3aed,color:#ffffff
     style Answer fill:#047857,color:#ffffff
+```
 
 ### Retrieval Configuration
 
@@ -589,64 +593,46 @@ AtlasAI uses a relational database schema based on the Brazilian E-Commerce Publ
 
 The main business entities used by the current agents are:
 
-┌─────────────────────────────────────────┐
-│ CUSTOMERS                               │
-│ ─────────                               │
-│ varchar customer_id PK                  │
-│ varchar customer_unique_id              │
-│ int customer_zip_code_prefix            │
-│ varchar customer_city                   │
-│ varchar customer_state                  │
-│                                         ├──(1) places─────┐
-└─────────────────────────────────────────┘                 │
-                                                            │
-                                                            │
-┌─────────────────────────────────────────┐                 │
-│ ORDERS                                  │                 │
-│ ──────                                  │                 │
-│ varchar order_id PK                     │                 │
-│ varchar customer_id FK                  │                 │
-│ varchar order_status                    │                 │
-│ timestamp order_purchase_timestamp      │                 │
-│ timestamp order_approved_at             │                 │
-│ timestamp order_delivered_customer_date │                 │
-│                                         ├──(0..many)──────┘
-│                                         ├──(1) contains─────┐
-└─────────────────────────────────────────┘                   │
-                                                              │
-                                                              │
-┌─────────────────────────────────────────┐                   │
-│ ORDER_PAYMENTS                          │                   │
-│ ──────────────                          │                   │
-│ varchar order_id PK,FK                  │                   │
-│ int payment_sequential PK               │                   │
-│ varchar payment_type                    │                   │
-│ int payment_installments                │                   │
-│ decimal payment_value                   │                   │
-│                                         ├──(0..many)────────┘
-└─────────────────────────────────────────┘
-
-
-┌─────────────────────────────────────────┐
-│ DOCUMENT_SOURCES                        │
-│ ────────────────                        │
-│ varchar source_id PK                    │
-│ text source_name                        │
-│ text embedding_profile                  │
-│                                         ├──(1) contains───────┐
-└─────────────────────────────────────────┘                     │
-                                                                │
-                                                                │
-┌─────────────────────────────────────────┐                     │
-│ DOCUMENT_CHUNKS                         │                     │
-│ ───────────────                         │                     │
-│ varchar source_id PK,FK                 │                     │
-│ int position PK                         │                     │
-│ text locator                            │                     │
-│ text content                            │                     │
-│ float_array embedding                   │                     │
-│                                         ├──(0..many)──────────┘
-└─────────────────────────────────────────┘
+```mermaid
+erDiagram
+    CUSTOMERS ||--o{ ORDERS : places
+    ORDERS ||--o{ ORDER_PAYMENTS : contains
+    DOCUMENT_SOURCES ||--o{ DOCUMENT_CHUNKS : contains
+    CUSTOMERS {
+        varchar customer_id PK
+        varchar customer_unique_id
+        int customer_zip_code_prefix
+        varchar customer_city
+        varchar customer_state
+    }
+    ORDERS {
+        varchar order_id PK
+        varchar customer_id FK
+        varchar order_status
+        timestamp order_purchase_timestamp
+        timestamp order_approved_at
+        timestamp order_delivered_customer_date
+    }
+    ORDER_PAYMENTS {
+        varchar order_id PK, FK
+        int payment_sequential PK
+        varchar payment_type
+        int payment_installments
+        decimal payment_value
+    }
+    DOCUMENT_SOURCES {
+        varchar source_id PK
+        text source_name
+        text embedding_profile
+    }
+    DOCUMENT_CHUNKS {
+        varchar source_id PK, FK
+        int position PK
+        text locator
+        text content
+        float_array embedding
+    }
+```
 
 The complete business database schema is available in schema.sql.
 
@@ -656,6 +642,7 @@ Document tables are managed separately through the document indexing workflow.
 
 ## Project Structure
 
+```text
 AtlasAI/
 │
 ├── backend/
@@ -725,6 +712,7 @@ AtlasAI/
 ├── compose.yaml
 ├── .gitignore
 └── README.md
+```
 
 ———
 
@@ -782,7 +770,7 @@ Edit the configuration file:
 
 nano deploy/atlasai.env
 
-Configure the required variables as described in the Environment Variables (#environment-variables) section.
+Configure the required variables as described in the [Environment Variables](#environment-variables) section.
 
 ### 4. Start PostgreSQL
 
